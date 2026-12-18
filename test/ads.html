@@ -1,0 +1,742 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ad events QA — Shaka Player</title>
+    <style>
+      :root { --fg:#111; --mut:#6b6b6b; --line:#e3e3e3; --soft:#f5f5f5; --accent:#111; --ad:#0a7d4f; --warn:#b00020; }
+      * { box-sizing: border-box; }
+      body { font-family: system-ui, -apple-system, sans-serif; margin: 0; color: var(--fg); background: #fff; font-size: 14px; line-height: 1.4; }
+      header { padding: 1rem 1.25rem .5rem; }
+      header h1 { font-size: 1.15rem; margin: 0; }
+      header p { margin: .2rem 0 0; color: var(--mut); }
+      main { display: grid; grid-template-columns: 560px minmax(0, 1fr); gap: 1.25rem; padding: 0 1.25rem 1.25rem; }
+      @media (max-width: 1100px) { main { grid-template-columns: 1fr; } }
+      section.step { margin-bottom: 1.1rem; }
+      .step h2 { font-size: .8rem; letter-spacing: .04em; text-transform: uppercase; color: var(--mut); margin: 0 0 .4rem; }
+      select, input[type=text], input[type=number] { font: inherit; padding: .4rem .5rem; border: 1px solid #cfcfcf; border-radius: 6px; background: #fff; }
+      select { width: 100%; }
+      input[type=text] { width: 100%; }
+      input[type=number] { width: 4.5rem; }
+      button { font: inherit; padding: .45rem .9rem; border: 1px solid #cfcfcf; border-radius: 6px; background: #fff; cursor: pointer; }
+      button:hover { background: var(--soft); }
+      button.primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+      button:disabled { opacity: .4; cursor: default; }
+      .bar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+      .card { border: 1px solid var(--line); border-radius: 8px; padding: .75rem .9rem; }
+      .card h3 { font-size: .8rem; margin: 0 0 .3rem; color: var(--mut); font-weight: 600; }
+      .card pre { margin: 0; white-space: pre-wrap; font: 12px/1.45 ui-monospace, Menlo, monospace; }
+      .card .ad { color: var(--ad); font-weight: 600; }
+      /* Size comes from the width/height attributes on the tag, so the SDK's player_width / player_height are predictable */
+      video { max-width: 100%; background: #000; border-radius: 8px; display: block; }
+      .controls { margin-top: .6rem; }
+      .stage { position: relative; display: inline-block; max-width: 100%; }
+      #ad-overlay { display: none; position: absolute; left: 0; right: 0; bottom: 0; padding: .6rem .8rem .7rem; color: #fff; background: linear-gradient(transparent, rgba(0,0,0,.75)); border-radius: 0 0 8px 8px; font: 13px system-ui, sans-serif; }
+      #ad-overlay.on { display: block; }
+      /* The player's own controls, drawn over the video in place of the browser's,
+         so the seek bar can carry a mark per break not played yet (Hotstar style) */
+      #pc { position: absolute; left: 0; right: 0; bottom: 0; padding: 22px 14px 8px; color: #fff; background: linear-gradient(transparent, rgba(0,0,0,.72)); border-radius: 0 0 8px 8px; opacity: 0; transition: opacity .2s; user-select: none; }
+      .stage:hover #pc, .stage.paused #pc, .stage.touched #pc { opacity: 1; }
+      .stage.in-ad #pc, .stage.no-player #pc { display: none; }
+      #cbar { position: relative; height: 5px; background: rgba(255,255,255,.35); border-radius: 3px; cursor: pointer; touch-action: none; transition: height .1s; }
+      #cbar:hover { height: 7px; }
+      #cbar::before { content: ""; position: absolute; left: 0; right: 0; top: -9px; bottom: -9px; }
+      #cbar-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: #fff; border-radius: 3px; pointer-events: none; }
+      .cbar-mark { position: absolute; top: -1px; bottom: -1px; width: 4px; margin-left: -2px; background: #f5b800; border-radius: 2px; pointer-events: none; }
+      .pc-row { display: flex; align-items: center; gap: 12px; margin-top: 8px; font: 14px system-ui, sans-serif; }
+      .pc-row button { background: none; border: 0; padding: 2px; color: #fff; cursor: pointer; line-height: 0; }
+      .pc-row svg { width: 22px; height: 22px; fill: currentColor; }
+      #cbar-pos { font-variant-numeric: tabular-nums; }
+      .pc-sp { flex: 1; }
+      .stage:fullscreen { display: flex; align-items: center; justify-content: center; background: #000; }
+      .stage:fullscreen video { width: 100%; height: 100%; max-width: none; border-radius: 0; }
+      /* Shaka draws ads in here, over the content: its own <video> for interstitials, IMA's frame for IMA */
+      #ad-container { position: absolute; inset: 0; pointer-events: none; overflow: hidden; border-radius: 8px; }
+      .stage.ima.in-ad #ad-container { pointer-events: auto; }
+      /* IMA draws its own skip button at the bottom, so this page's overlay goes on top */
+      .stage.ima #ad-overlay { bottom: auto; top: 0; background: linear-gradient(rgba(0,0,0,.75), transparent); border-radius: 8px 8px 0 0; pointer-events: none; }
+      .stage.ima #ad-overlay button { pointer-events: auto; }
+      .ad-info { display: flex; align-items: center; gap: .5rem; margin-bottom: .4rem; }
+      .ad-tag { background: #f5c518; color: #111; font-weight: 700; font-size: 11px; padding: .05rem .4rem; border-radius: 3px; letter-spacing: .04em; }
+      #ad-time { font-variant-numeric: tabular-nums; }
+      .ad-progress { height: 4px; background: rgba(255,255,255,.3); border-radius: 2px; overflow: hidden; margin-bottom: .5rem; }
+      #ad-progress-fill { height: 100%; width: 0; background: #f5c518; }
+      .ad-buttons { display: flex; gap: .5rem; }
+      .ad-buttons button { background: rgba(255,255,255,.92); border-color: transparent; padding: .3rem .8rem; }
+      #skip-ad { display: none; }
+      .seekbtn { display: none; }
+      .logbar { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; margin-bottom: .4rem; }
+      .logbar label { display: inline-flex; gap: .3rem; align-items: center; color: var(--mut); }
+      #log { height: 55vh; min-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; font: 12px/1.45 ui-monospace, Menlo, monospace; }
+      #log table { border-collapse: collapse; width: 100%; }
+      #log th { position: sticky; top: 0; background: #fafafa; text-align: left; padding: .35rem .6rem; font-weight: 600; border-bottom: 1px solid var(--line); }
+      #log td { padding: .25rem .6rem; border-bottom: 1px solid #f0f0f0; vertical-align: top; white-space: pre-wrap; word-break: break-word; }
+      #log td.t { color: var(--mut); white-space: nowrap; }
+      #log td.d { color: var(--mut); }
+      tr.evt td.n { font-weight: 600; }
+      tr.evt.shaka td { color: #3b6fb5; font-weight: 400; }
+      tr.evt.ad td.n { color: var(--ad); font-weight: 700; }
+      .empty { padding: 2rem; color: var(--mut); text-align: center; }
+      #manifest { margin: 0; max-height: 45vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: .6rem .8rem; font: 12px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-all; background: #fafafa; }
+      #manifest .tag { font-weight: 600; }
+      #manifest .json { color: var(--mut); }
+      details.custom { margin-top: .5rem; }
+      details.custom summary { cursor: pointer; color: var(--mut); }
+      .brk { border: 1px solid var(--line); border-radius: 8px; padding: .6rem .75rem; margin-top: .5rem; }
+      .brk .bar + .bar { margin-top: .4rem; }
+      .brk .small { font-size: 12px; color: var(--mut); }
+      .brk select.inline { width: auto; }
+      .brk .adsel { display: grid; grid-template-columns: 1fr auto; gap: .4rem; margin-top: .3rem; }
+      .muted { color: var(--mut); }
+      code { background: var(--soft); padding: 0 .2rem; border-radius: 3px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Ad events QA — Shaka Player 5.3.7 + FastPix Data</h1>
+      <p>Pick the content, pick a scenario, press Load &amp; play. The rows the SDK sends appear on the right (and in the console as <code>[fp-qa]</code>). Run <code>npm run build</code> first: the page loads <code>../dist/index.js</code>.</p>
+    </header>
+
+    <main>
+      <div>
+        <section class="step">
+          <h2>1 · Content</h2>
+          <select id="content">
+            <option value="fastpix">FastPix sample stream (100 s, no ads of its own)</option>
+            <option value="apple">Apple sample content (98 s, its own ads removed)</option>
+            <option value="custom">Custom HLS URL…</option>
+          </select>
+          <input id="content-url" type="text" placeholder="https://…/playlist.m3u8" style="display:none; margin-top:.4rem" />
+        </section>
+
+        <section class="step">
+          <h2>2 · What to test</h2>
+          <select id="scenario"></select>
+          <div class="card" style="margin-top:.5rem">
+            <h3>Do this</h3>
+            <pre id="do"></pre>
+            <h3 style="margin-top:.6rem">Expect these rows</h3>
+            <pre id="expect"></pre>
+          </div>
+          <label class="muted" style="display:block; margin-top:.5rem"><input type="checkbox" id="same-element" /> play ads in the content element (Shaka's <code>ads.supportsMultipleMediaElements: false</code>)</label>
+          <label class="muted" style="display:block; margin-top:.2rem" title="Shaka joins an ad part-way when a seek lands inside its break (ads.allowStartInMiddleOfInterstitial, on by default). Ticked, the ad plays from its start; the content still resumes where the seek landed."><input type="checkbox" id="from-start" checked /> start an ad from its beginning when a seek lands inside its break (Shaka's <code>ads.allowStartInMiddleOfInterstitial: false</code>)</label>
+          <details class="custom" id="custom">
+            <summary>Custom schedule (edit the breaks yourself)</summary>
+            <div id="breaks"></div>
+            <div class="bar" style="margin-top:.5rem"><button id="btn-add">+ Add a break</button></div>
+          </details>
+        </section>
+
+        <section class="step">
+          <h2>3 · Play</h2>
+          <div class="stage">
+            <video id="video-player" height="400" width="500"></video>
+            <div id="ad-container"></div>
+            <div id="ad-overlay">
+              <div class="ad-info"><span class="ad-tag" id="ad-tag">Ad</span> <span id="ad-time">0:00 / 0:00</span></div>
+              <div class="ad-progress"><div id="ad-progress-fill"></div></div>
+              <div class="ad-buttons">
+                <button id="pause-ad">Pause</button>
+                <button id="skip-ad">Skip ad</button>
+              </div>
+            </div>
+            <div id="pc">
+              <div id="cbar" title="Yellow marks: breaks not played yet. A seek past several plays the last one set to play if seeked past, then continues where you let go."><div id="cbar-fill"></div></div>
+              <div class="pc-row">
+                <button id="pc-play" title="Play / pause"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>
+                <span id="cbar-pos">0:00 / 0:00</span>
+                <span class="pc-sp"></span>
+                <button id="pc-mute" title="Mute"><svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05A4.5 4.5 0 0 0 16.5 12zM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06A9 9 0 0 0 14 3.23z"/></svg></button>
+                <button id="pc-fs" title="Full screen"><svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg></button>
+              </div>
+            </div>
+          </div>
+          <div class="bar controls">
+            <button id="btn-load" class="primary">Load &amp; play</button>
+            <button id="back10" class="seekbtn" title="Content only">−10 s</button>
+            <button id="fwd10" class="seekbtn" title="Content only">+10 s</button>
+            <button id="btn-destroy" title="Destroys the tracker and the player, which ends the view">End view</button>
+          </div>
+        </section>
+      </div>
+
+      <div>
+        <div class="logbar">
+          <strong>Event log</strong>
+          <label><input type="checkbox" id="ad-only" /> ad rows only</label>
+          <label><input type="checkbox" id="show-shaka" /> Shaka ad events</label>
+          <span style="flex:1"></span>
+          <button id="btn-clear">Clear</button>
+          <button id="btn-copy">Copy JSON</button>
+        </div>
+        <div id="log">
+          <table><thead><tr><th style="width:7rem">time</th><th style="width:11rem">row</th><th>details</th></tr></thead><tbody id="logbody"></tbody></table>
+          <div class="empty" id="log-empty">Nothing yet. Press Load &amp; play. Rows appear when the SDK posts a beacon: at once for viewBegin, adError and viewCompleted, otherwise every 10 s.</div>
+        </div>
+        <p class="muted" style="font-size:12px">Short keys: break <code>veadbkid</code>, asset <code>veadasid</code>/<code>veadasix</code>, attempts <code>veadatco</code>, impressions <code>veadimco</code>, completes <code>veadcpco</code>, errors <code>veaderco</code>, skips <code>veadkpco</code>, clicks <code>veadlkco</code>, ad rebuffers <code>veadrbco</code>/<code>veadrbdu</code>, break end reason <code>veadbkedrz</code>, content playhead ms <code>plphti</code>. Segment requests and pulses are not listed.</p>
+        <div class="logbar" style="margin-top:1rem">
+          <strong>Manifest</strong>
+          <span class="muted" id="manifest-state" style="font-size:12px"></span>
+          <span style="flex:1"></span>
+          <button id="btn-copy-manifest">Copy</button>
+        </div>
+        <pre id="manifest"></pre>
+      </div>
+    </main>
+
+    <script src="https://imasdk.googleapis.com/js/sdkloader/ima3.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/shaka-player@5.3.7/dist/shaka-player.compiled.debug.js" integrity="sha384-0rDShQn3Ai1b7AAuYH5bDSNwsDsWAD530vg7hAex0ybeVSvJOc00fXCLTte9YGAb" crossorigin="anonymous"></script>
+    <script src="../dist/index.js"></script>
+
+    <script>
+      // Where the rows go: the same workspace and domain as the core SDK's QA page
+      const WORKSPACE_ID = "1203014491291877379";
+      const CONFIG_DOMAIN = "anlytix.io";   //prod
+
+      // const WORKSPACE_ID = "1223116046878850891";
+      // const CONFIG_DOMAIN = "anlytix.app";     //sta
+
+      //  const WORKSPACE_ID = "1214723904137232587";
+      //   const CONFIG_DOMAIN = "metrix.guru"; 
+
+      // ------------------------------------------------------------------
+      // Content and creatives (all CORS-enabled)
+      // ------------------------------------------------------------------
+      const APPLE = "https://devstreaming-cdn.apple.com/videos/streaming/examples/interstitial-sample";
+      const CONTENT = {
+        // fastpix: "https://stream.fastpix.com/7c8d5087-edf7-462f-a1b3-e2fbd30747fa.m3u8",
+        fastpix: "https://stream.fastpix.co/3a1d690d-6194-4bc7-99a4-ea77933d2f37.m3u8",
+        apple: APPLE + "/Job2dae5735-d6ca-48ca-91be-0ec0bead535c-107702578-hls_bundle_hls240/prog_index.m3u8",
+      };
+      const CREATIVES = [
+        { key: "apple6",  label: "Apple ad, 6 s",         uri: APPLE + "/bipbop_preroll-1/main.m3u8", duration: 6 },
+        { key: "apple10", label: "Apple ad, 10 s",        uri: APPLE + "/bipbop_midroll-1/main.m3u8", duration: 10 },
+        { key: "apple15", label: "Apple ad, 15 s",        uri: APPLE + "/bipbop_midroll-2/main.m3u8", duration: 15 },
+        { key: "fastpix", label: "FastPix stream, 100 s", uri: CONTENT.fastpix, duration: 100 },
+        { key: "broken",  label: "Broken URL (404)",      uri: APPLE + "/does-not-exist/main.m3u8", duration: 10 },
+        { key: "custom",  label: "Custom URL…",           uri: "", duration: 15 },
+      ];
+      const creative = (key) => CREATIVES.find((c) => c.key === key);
+      // An ad in a break is { key } or, for a pasted stream, { key: "custom", uri, duration }
+      const adOf = (ad) => ad.key === "custom" ? { uri: ad.uri || "", duration: Number(ad.duration) || 15 } : creative(ad.key);
+      const normAds = (ads) => ads.map((a) => (typeof a === "string" ? { key: a } : a));
+
+      // Google's IMA sample tags: developers.google.com/interactive-media-ads/docs/sdks/html5/client-side/tags
+      const GAM = "https://pubads.g.doubleclick.net/gampad/ads?sz=640x480&gdfp_req=1&unviewed_position_start=1&env=vp&impl=s&iu=/21775744923/external/";
+      const TAGS = {
+        linear: () => GAM + "single_ad_samples&cust_params=sample_ct%3Dlinear&ciu_szs=300x250%2C728x90&output=vast&correlator=" + Date.now(),
+        skippable: () => GAM + "single_preroll_skippable&ciu_szs=300x250%2C728x90&output=vast&correlator=" + Date.now(),
+        vmap: () => GAM + "vmap_ad_samples&cust_params=sample_ar%3Dpremidpost&ciu_szs=300x250&ad_rule=1&output=vmap&cmsid=496&vid=short_onecue&correlator=" + Date.now(),
+        vmapPods: () => GAM + "vmap_ad_samples&cust_params=sample_ar%3Dpremidpostpod&ciu_szs=300x250&ad_rule=1&output=vmap&cmsid=496&vid=short_onecue&correlator=" + Date.now(),
+        broken: () => "https://ads.invalid/vast.xml",
+      };
+      const EMPTY_VAST = '<?xml version="1.0" encoding="UTF-8"?><VAST version="3.0"></VAST>';
+
+      // ------------------------------------------------------------------
+      // Break model: one ad = X-ASSET-URI, more than one = X-ASSET-LIST
+      // ------------------------------------------------------------------
+      let nextId = 1;
+      const mk = (o = {}) => ({ id: "qa-" + nextId++, position: "mid", time: 20, forceList: false, nofill: false, hostedList: "", playoutLimit: "", restrictSkip: false, restrictJump: true, skipAfter: "", ...o, ads: normAds(o.ads ?? ["apple10"]) });
+
+      const SCENARIOS = [
+        { key: "pre", title: "Preroll", breaks: () => [mk({ position: "pre", ads: ["apple6"] })],
+          do: "Press Load & play. A 6 s ad plays first, then the content. While the ad is on screen a Skip ad button appears.",
+          expect: "viewBegin, play\n*adBreakStart, adPlay, adPlaying, adFirstQuartile, adMidpoint, adThirdQuartile, adEnded, adBreakEnd*\nplaying\n\nNo adRequest/adResponse for a single X-ASSET-URI: the playlist names the ad, so nobody is asked. No play or seeked row after adBreakEnd.\nattempts 1, impressions 1, completes 1." },
+        { key: "mid", title: "Midroll at 20 s", breaks: () => [mk({ position: "mid", time: 20, ads: ["apple10"] })],
+          do: "Press Load & play and wait until 20 s, or drag the seek bar to 19 s. While the ad is on screen a Skip ad button appears.",
+          expect: "… playing …\n*adBreakStart (midroll, offset 20000), adPlay, adPlaying, quartiles, adEnded, adBreakEnd*\nplaying (content resumes at 20 s)\n\nNo play, pause or seeked rows around the break." },
+        { key: "post", title: "Postroll", breaks: () => [mk({ position: "post", ads: ["apple6"] })],
+          do: "Press Load & play, then drag the seek bar close to the end of the content.",
+          expect: "… content ends …\n*adBreakStart (postroll), adPlay, adPlaying, quartiles, adEnded, adBreakEnd*\nviewCompleted (press End view)\n\nNo playing after a postroll. Known gap: no ended row. Shaka opens the break just before the content ends, and the core hides ended inside a break." },
+        { key: "custom", title: "Custom…", breaks: () => [mk()],
+          do: "Edit the breaks below: position, one ad (X-ASSET-URI) or several (X-ASSET-LIST), no fill, no skip, playout limit. Use the 100 s FastPix ad for pause, resume and skip tests, the broken URL for adError.\n\nSkip ends the whole break when its ads come from one asset list (Shaka 5.x skips every ad of the list). To skip one ad and play the next, add separate one-ad breaks at the same time: Shaka plays them as one pod and the SDK reports one break. Only asset list breaks send adRequest and adResponse. They come when Shaka fetches the list: at load for a preroll or postroll, about 10 s ahead for a midroll. A no fill break sends adBreakStart and adBreakEnd (reason no_fill) when playback reaches it.",
+          expect: "Compare with section 4 of docs/AD_EVENTS_SPEC.md." },
+        { key: "vast", title: "VAST tag played as a Shaka interstitial", group: "Other Shaka ad paths", breaks: () => [], vast: "linear",
+          do: "Press Load & play. Shaka fetches Google's sample VAST tag itself and plays the ad as a preroll interstitial, without IMA.",
+          expect: "viewBegin, play\n*adBreakStart, adPlay, adPlaying, quartiles, adEnded, adBreakEnd*\nplaying" },
+        { key: "ima", title: "IMA: single linear ad", group: "Other Shaka ad paths", breaks: () => [], ima: "linear",
+          do: "Press Load & play. A 10 s ad plays first. Click the ad (Learn more) to test adClick.",
+          expect: "viewBegin, play\n*adRequest, adResponse, adBreakStart, adPlay, adPlaying, quartiles, adEnded, adBreakEnd*\nplaying\n\nattempts 1, impressions 1, completes 1." },
+        { key: "ima-skip", title: "IMA: skippable ad", group: "Other Shaka ad paths", breaks: () => [], ima: "skippable",
+          do: "Press Load & play. After 5 s press IMA's own Skip button on the ad.",
+          expect: "… *adPlay, adPlaying, adSkipped, adBreakEnd*\nplaying\n\nNo adEnded for the skipped ad. skips 1, completes 0." },
+        { key: "ima-vmap", title: "IMA: VMAP pre, mid and postroll", group: "Other Shaka ad paths", breaks: () => [], ima: "vmap",
+          do: "Press Load & play. One ad at the start, one at 15 s, one at the end. Drag the seek bar near the end for the postroll.",
+          expect: "Three breaks, each *adBreakStart … adBreakEnd*, each with its own break id, and playing between them." },
+        { key: "ima-pods", title: "IMA: VMAP pods", group: "Other Shaka ad paths", breaks: () => [], ima: "vmapPods",
+          do: "Press Load & play. The midroll at 15 s is a pod of three ads.",
+          expect: "One *adBreakStart* and one *adBreakEnd* per pod; one adPlay per ad with index 0, 1, 2.\nattempts 3 at the end of the midroll." },
+        { key: "ima-empty", title: "IMA: empty VAST (no fill)", group: "Other Shaka ad paths", breaks: () => [], ima: "empty",
+          do: "Press Load & play. The tag answers with no ad; the content plays.",
+          expect: "*adRequest, adResponse, adBreakStart, adBreakEnd (reason no_fill)*\nplaying\n\nNo adError. attempts 0." },
+        { key: "ima-broken", title: "IMA: unreachable tag (request error)", group: "Other Shaka ad paths", breaks: () => [], ima: "broken",
+          do: "Press Load & play. The tag's host does not exist; the content plays.",
+          expect: "*adBreakStart, adError, adBreakEnd (reason failed)*\nplaying\n\nNo adRequest: Shaka reports a request only once it is answered. attempts 1, errors 1." },
+      ];
+
+      // ------------------------------------------------------------------
+      // UI: scenario and the custom editor
+      // ------------------------------------------------------------------
+      let breaks = [];
+      const $ = (id) => document.getElementById(id);
+      const scenarioEl = $("scenario");
+      SCENARIOS.forEach((s) => {
+        const o = document.createElement("option"); o.value = s.key; o.textContent = s.title;
+        let parent = scenarioEl;
+        if (s.group) {
+          parent = scenarioEl.querySelector("optgroup") || scenarioEl.appendChild(document.createElement("optgroup"));
+          parent.label = s.group;
+        }
+        parent.appendChild(o);
+      });
+      const currentScenario = () => SCENARIOS.find((s) => s.key === scenarioEl.value) || SCENARIOS[0];
+
+      function showScenario(key) {
+        const s = SCENARIOS.find((x) => x.key === key) || SCENARIOS[0];
+        $("do").textContent = s.do;
+        $("expect").innerHTML = s.expect.replace(/\*([^*]+)\*/g, '<span class="ad">$1</span>');
+        breaks = s.breaks();
+        $("custom").open = key === "custom";
+        $("custom").style.display = s.ima || s.vast ? "none" : "";
+        renderBreaks();
+      }
+      scenarioEl.onchange = () => showScenario(scenarioEl.value);
+      $("content").onchange = () => { $("content-url").style.display = $("content").value === "custom" ? "block" : "none"; };
+      $("btn-add").onclick = () => { breaks.push(mk()); renderBreaks(); };
+
+      function renderBreaks() {
+        const box = $("breaks");
+        box.innerHTML = "";
+        breaks.forEach((b, i) => {
+          const el = document.createElement("div");
+          el.className = "brk";
+          const isList = b.forceList || b.nofill || b.hostedList || b.ads.length > 1;
+          el.innerHTML = `
+            <div class="bar">
+              <b>Break ${i + 1}</b>
+              <select class="inline" data-k="position"><option value="pre">Preroll</option><option value="mid">Midroll at</option><option value="post">Postroll</option></select>
+              <input data-k="time" type="number" min="1" step="1" value="${b.time}" ${b.position !== "mid" ? "disabled" : ""} /> <span class="small">s</span>
+              <span style="flex:1"></span>
+              <button data-act="remove">remove</button>
+            </div>
+            <div class="bar small">Sent as ${isList ? "X-ASSET-LIST" : "X-ASSET-URI"}${b.nofill ? " (empty)" : ""}${b.hostedList ? " (hosted)" : ""}</div>
+            <div class="ads"></div>
+            <div class="bar" style="margin-top:.4rem">
+              <button data-act="add-ad" ${b.nofill || b.hostedList ? "disabled" : ""}>+ ad</button>
+              <label class="small"><input data-k="forceList" type="checkbox" ${b.forceList ? "checked" : ""}/> asset list even for one ad</label>
+              <label class="small"><input data-k="nofill" type="checkbox" ${b.nofill ? "checked" : ""}/> no fill</label>
+              <label class="small"><input data-k="restrictSkip" type="checkbox" ${b.restrictSkip ? "checked" : ""}/> no skip</label>
+              <label class="small" title="A seek past this break plays it (the last such break before where you land), then continues where you seeked"><input data-k="restrictJump" type="checkbox" ${b.restrictJump ? "checked" : ""}/> play if seeked past</label>
+              <label class="small">skip after <input data-k="skipAfter" type="number" min="0" step="1" value="${b.skipAfter}" placeholder="s" ${b.restrictSkip ? "disabled" : ""} /></label>
+              <label class="small">playout limit <input data-k="playoutLimit" type="number" min="1" value="${b.playoutLimit}" placeholder="s" /></label>
+            </div>
+            <div class="bar" style="margin-top:.4rem"><input data-k="hostedList" type="text" value="${b.hostedList}" placeholder="hosted asset list URL (optional)" /></div>`;
+          el.querySelector('[data-k="position"]').value = b.position;
+          const ads = el.querySelector(".ads");
+          if (!b.nofill && !b.hostedList) {
+            b.ads.forEach((ad, j) => {
+              const r = document.createElement("div"); r.className = "adsel";
+              r.innerHTML = `<select data-ad="${j}">${CREATIVES.map((c) => `<option value="${c.key}" ${c.key === ad.key ? "selected" : ""}>${c.label}</option>`).join("")}</select><button data-act="rm-ad" data-ad="${j}">×</button>`;
+              ads.appendChild(r);
+              if (ad.key === "custom") {
+                const c = document.createElement("div"); c.className = "adsel";
+                c.innerHTML = `<input data-ad-uri="${j}" type="text" value="${ad.uri || ""}" placeholder="https://…/ad.m3u8 (any HLS stream)" /><label class="small"><input data-ad-dur="${j}" type="number" min="1" value="${ad.duration || 15}" /> s</label>`;
+                ads.appendChild(c);
+              }
+            });
+          }
+          el.addEventListener("change", (e) => {
+            const t = e.target;
+            if (t.dataset.k) { b[t.dataset.k] = t.type === "checkbox" ? t.checked : t.value; if (t.dataset.k === "time") b.time = Number(t.value) || 0; renderBreaks(); }
+            else if (t.dataset.ad !== undefined) { b.ads[Number(t.dataset.ad)] = { key: t.value, uri: "", duration: 15 }; renderBreaks(); }
+            else if (t.dataset.adUri !== undefined) { b.ads[Number(t.dataset.adUri)].uri = t.value.trim(); showManifest(daterangeLines(lastContentDuration, BASE_DATE), false); }
+            else if (t.dataset.adDur !== undefined) { b.ads[Number(t.dataset.adDur)].duration = Number(t.value) || 15; showManifest(daterangeLines(lastContentDuration, BASE_DATE), false); }
+          });
+          el.addEventListener("click", (e) => {
+            const act = e.target.dataset.act;
+            if (act === "remove") { breaks.splice(i, 1); renderBreaks(); }
+            if (act === "add-ad") { b.ads.push({ key: "apple15" }); renderBreaks(); }
+            if (act === "rm-ad") { b.ads.splice(Number(e.target.dataset.ad), 1); renderBreaks(); }
+          });
+          box.appendChild(el);
+        });
+        showManifest(daterangeLines(lastContentDuration, BASE_DATE), false);
+      }
+
+      // ------------------------------------------------------------------
+      // Manifest injection: rewrite the content's media playlists
+      // ------------------------------------------------------------------
+      const BASE_DATE = new Date("2026-01-01T00:00:00.000Z");
+
+      // Asset lists are data: URLs: Shaka adds its _HLS_ parameters to every asset-list URL except those.
+      // Skip offset in seconds, or undefined. A list break carries it in the asset list's SKIP-CONTROL, a
+      // single-ad break as X-SKIP-CONTROL-OFFSET on its tag, so both places the SDK reads are exercised.
+      const skipAfterOf = (b) => (!b.restrictSkip && b.skipAfter !== "" && Number(b.skipAfter) >= 0 ? Number(b.skipAfter) : undefined);
+      const listUrl = (b) => {
+        if (b.hostedList) return b.hostedList;
+        const assets = b.nofill ? [] : b.ads.map((a) => ({ URI: adOf(a).uri, DURATION: adOf(a).duration }));
+        const json = { ASSETS: assets };
+        if (skipAfterOf(b) !== undefined) json["SKIP-CONTROL"] = { OFFSET: skipAfterOf(b) };
+        return "data:application/json;base64," + btoa(unescape(encodeURIComponent(JSON.stringify(json))));
+      };
+
+      // The interstitial tags this page puts into the content playlist, one attribute per line, with each
+      // inline asset list decoded. A preview while the breaks are edited; the exact lines once injected.
+      let lastContentDuration = 0;
+      let manifestText = "";
+      function showManifest(lines, injected) {
+        const el = $("manifest");
+        if (!el) return;
+        el.innerHTML = "";
+        const parts = [];
+        if (lines.length === 0) { el.textContent = "No ad breaks."; manifestText = ""; $("manifest-state").textContent = ""; return; }
+        lines.forEach((line, i) => {
+          const tag = document.createElement("div");
+          if (i > 0) tag.style.marginTop = ".8rem";
+          const head = document.createElement("span"); head.className = "tag"; head.textContent = "#EXT-X-DATERANGE:"; tag.appendChild(head);
+          const attrs = [...line.slice("#EXT-X-DATERANGE:".length).matchAll(/([A-Z0-9-]+)=("[^"]*"|[^,]*)/g)];
+          attrs.forEach((m, j) => tag.appendChild(document.createTextNode(`\n  ${m[1]}=${m[2]}${j < attrs.length - 1 ? "," : ""}`)));
+          const list = /X-ASSET-LIST="data:application\/json;base64,([^"]+)"/.exec(line);
+          if (list) {
+            let json;
+            try { json = JSON.stringify(JSON.parse(decodeURIComponent(escape(atob(list[1])))), null, 2); } catch { json = "(could not decode)"; }
+            const j = document.createElement("div"); j.className = "json";
+            j.textContent = "  asset list (decoded):\n" + json.split("\n").map((l) => "    " + l).join("\n");
+            tag.appendChild(j);
+            parts.push(line, "  asset list (decoded): " + json);
+          } else parts.push(line);
+          el.appendChild(tag);
+        });
+        manifestText = parts.join("\n");
+        $("manifest-state").textContent = injected
+          ? "exactly as injected into the content playlist"
+          : "preview" + (lastContentDuration ? "" : ": the postroll START-DATE is set from the content length at load");
+      }
+
+      function daterangeLines(contentDuration, base) {
+        return breaks.map((b) => {
+          const offset = b.position === "pre" ? 0 : b.position === "post" ? contentDuration : b.time;
+          const start = new Date(base.getTime() + offset * 1000).toISOString();
+          const a = [`ID="${b.id}"`, `CLASS="com.apple.hls.interstitial"`, `START-DATE="${start}"`];
+          if (b.position === "pre") a.push(`CUE="PRE"`);
+          if (b.position === "post") a.push(`CUE="POST"`);
+          // ONCE: a break plays one time only, so seeking back over it does not play it again.
+          if (b.position === "mid") a.push(`X-CUE="ONCE"`);
+          const isList = b.forceList || b.nofill || b.hostedList || b.ads.length > 1;
+          if (isList) {
+            a.push(`X-ASSET-LIST="${listUrl(b)}"`);
+            if (!b.nofill && !b.hostedList) a.push(`DURATION=${b.ads.reduce((s, x) => s + adOf(x).duration, 0)}`);
+          } else {
+            const c = adOf(b.ads[0] || { key: "apple10" });
+            a.push(`X-ASSET-URI="${c.uri}"`, `DURATION=${c.duration}`);
+            if (skipAfterOf(b) !== undefined) a.push(`X-SKIP-CONTROL-OFFSET=${skipAfterOf(b)}`);
+          }
+          if (Number(b.playoutLimit) > 0) a.push(`X-PLAYOUT-LIMIT=${Number(b.playoutLimit)}`);
+          a.push(`X-RESUME-OFFSET=0`);
+          // JUMP: Shaka plays the last such break a seek passes, then the content goes on where the viewer let go.
+          const restrict = [b.restrictSkip && "SKIP", b.position === "mid" && b.restrictJump && "JUMP"].filter(Boolean);
+          if (restrict.length) a.push(`X-RESTRICT="${restrict.join(",")}"`);
+          return "#EXT-X-DATERANGE:" + a.join(",");
+        });
+      }
+
+      // The first playlist sets the content length; the audio and video ones differ by a few ms, and the
+      // postroll date must not move between them.
+      let injected = false;
+      function rewritePlaylist(text) {
+        const lines = text.split(/\r?\n/).filter((l) => !(l.startsWith("#EXT-X-DATERANGE") && /CLASS="com\.apple\.hls\.interstitial"/.test(l)));
+        const firstInf = lines.findIndex((l) => l.startsWith("#EXTINF"));
+        if (firstInf < 0) return lines.join("\n");
+        if (!injected) {
+          lastContentDuration = 0;
+          lines.forEach((l) => { const m = /^#EXTINF:([\d.]+)/.exec(l); if (m) lastContentDuration += parseFloat(m[1]); });
+        }
+        if (breaks.length === 0) { injected = true; return lines.join("\n"); }
+        const out = lines.slice(0, firstInf);
+        const pdt = lines.find((l) => l.startsWith("#EXT-X-PROGRAM-DATE-TIME:"));
+        const base = pdt ? new Date(pdt.slice("#EXT-X-PROGRAM-DATE-TIME:".length)) : BASE_DATE;
+        if (!pdt) out.push("#EXT-X-PROGRAM-DATE-TIME:" + BASE_DATE.toISOString());
+        const tags = daterangeLines(lastContentDuration, base);
+        if (!injected) {
+          showManifest(tags, true);
+          log("page", "breaks injected", `${breaks.length} break(s), content ${lastContentDuration.toFixed(1)} s`);
+        }
+        injected = true;
+        out.push(...tags, ...lines.slice(firstInf));
+        return out.join("\n");
+      }
+
+      // Shaka copies this filter to the player it uses for ads, so only the content's own playlists
+      // (the URL loaded and the ones its multivariant playlist names) are rewritten.
+      function injectBreaks(shakaPlayer, src) {
+        const contentUris = new Set([src]);
+        const { RequestType } = shaka.net.NetworkingEngine;
+        shakaPlayer.getNetworkingEngine().registerResponseFilter((type, response) => {
+          if (type !== RequestType.MANIFEST || !(contentUris.has(response.originalUri) || contentUris.has(response.uri))) return;
+          const text = new TextDecoder().decode(response.data);
+          if (text.includes("#EXT-X-STREAM-INF")) {
+            const add = (u) => contentUris.add(new URL(u, response.uri).href);
+            text.split(/\r?\n/).forEach((l) => { if (l && !l.startsWith("#")) add(l); });
+            for (const m of text.matchAll(/^#EXT-X-MEDIA:.*?URI="([^"]+)"/gm)) add(m[1]);
+          } else if (text.includes("#EXTINF")) {
+            response.data = new TextEncoder().encode(rewritePlaylist(text)).buffer;
+          }
+        });
+      }
+
+      // ------------------------------------------------------------------
+      // Console log only: rows and player events as [fp-qa] lines
+      // ------------------------------------------------------------------
+      const t0 = Date.now();
+      const stamp = () => { const ms = Date.now() - t0, s = Math.floor(ms / 1000); return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}.${String(ms % 1000).padStart(3, "0")}`; };
+      const isAd = (n) => /^ad/i.test(n);
+      const entries = [];
+      const NOISE = new Set(["requestCompleted", "requestFailed", "requestCanceled", "pulse", "playerReady"]);
+      const logBody = $("logbody"), logEl = $("log");
+      function log(kind, name, details) {
+        const e = { t: stamp(), kind, name, details: details || "" };
+        entries.push(e);
+        console.debug(`[fp-qa] ${e.t} ${kind} ${name} ${e.details}`);
+        if ((kind !== "row" && kind !== "shaka") || NOISE.has(name)) return; // page notes, element events and per-segment rows stay in the console
+        const tr = document.createElement("tr");
+        tr.className = kind === "shaka" ? "evt shaka" : `evt${isAd(name) ? " ad" : ""}`;
+        tr.innerHTML = `<td class="t">${e.t}</td><td class="n"></td><td class="d"></td>`;
+        tr.children[1].textContent = name;
+        tr.children[2].textContent = e.details;
+        logBody.appendChild(tr);
+        filterRow(tr);
+        if (kind === "row") $("log-empty").style.display = "none";
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+      function filterRow(tr) {
+        const show = tr.classList.contains("shaka") ? $("show-shaka").checked : !$("ad-only").checked || tr.classList.contains("ad");
+        tr.style.display = show ? "" : "none";
+      }
+      ["ad-only", "show-shaka"].forEach((id) => $(id).addEventListener("change", () => [...logBody.children].forEach(filterRow)));
+      $("btn-copy-manifest").onclick = () => navigator.clipboard.writeText(manifestText);
+      $("btn-clear").onclick = () => { entries.length = 0; logBody.innerHTML = ""; $("log-empty").style.display = ""; };
+      $("btn-copy").onclick = () => navigator.clipboard.writeText(JSON.stringify(entries, null, 1));
+
+      // Rows: every beacon the SDK posts
+      const seenRows = new Set();
+      const SHOW = new Set(["vesqnu", "plphti", "vepyco"]);
+      function recordRows(events) {
+        events.forEach((r) => {
+          const name = r.evna || "?";
+          // Core 1.1.1 posts the last batch of a view more than once (sendBeacon, then fetch); each row is listed once
+          const key = r.vesqnu + name;
+          if (seenRows.has(key)) { console.debug(`[fp-qa] sent again: ${name} ${r.vesqnu}`); return; }
+          seenRows.add(key);
+          // URLs only where they are news (the request and the ad's start); every other ad row repeats them
+          const urlKeys = new Set(["veadtaur", "veadasur", "veadlkur"]);
+          const showUrls = ["adRequest", "adResponse", "adPlay", "adError"].includes(name);
+          const parts = Object.keys(r).filter((k) => (SHOW.has(k) || k.startsWith("vead")) && (showUrls || !urlKeys.has(k))).map((k) => { const v = String(r[k]); return `${k}=${v.length > 70 ? v.slice(0, 67) + "…" : v}`; });
+          log("row", name, parts.join("  "));
+        });
+      }
+      const origFetch = window.fetch.bind(window);
+      window.fetch = (u, o) => { try { const b = JSON.parse(o?.body); if (Array.isArray(b?.events)) recordRows(b.events); } catch (_) {} return origFetch(u, o); };
+      if (navigator.sendBeacon) { const ob = navigator.sendBeacon.bind(navigator); navigator.sendBeacon = (u, d) => { try { const b = JSON.parse(d); if (Array.isArray(b?.events)) recordRows(b.events); } catch (_) {} return ob(u, d); }; }
+
+      // ------------------------------------------------------------------
+      // Player
+      // ------------------------------------------------------------------
+      let video = $("video-player"), player = null, inBreak = false, adTicker = null, imaCues = [], loadId = 0;
+      const playedBreaks = new Set();
+      const stage = document.querySelector(".stage"), overlay = $("ad-overlay"), adContainer = $("ad-container");
+      const skipBtn = $("skip-ad"), pauseBtn = $("pause-ad"), adTime = $("ad-time"), adFill = $("ad-progress-fill");
+      const seekBtns = [...document.querySelectorAll(".seekbtn")];
+      const showSeek = (on) => seekBtns.forEach((b) => { b.style.display = on ? "inline-block" : "none"; });
+      const fmt = (sec) => { sec = Math.max(0, Math.floor(sec || 0)); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`; };
+      const currentAd = () => player?.getAdManager()?.getCurrentAd() ?? null;
+
+      // While an ad is on screen the content controls are hidden (no seeking past the ad). Pause, resume
+      // and skip go through Shaka's ad object, so they work for interstitials and for IMA alike.
+      const tickAd = () => {
+        const ad = currentAd(); if (!ad) return;
+        const dur = Math.max(0, ad.getDuration()), left = ad.getRemainingTime();
+        const pos = left >= 0 ? Math.max(0, dur - left) : 0;
+        adTime.textContent = `${fmt(pos)} / ${fmt(dur)}`;
+        adFill.style.width = dur > 0 ? `${Math.min(100, (pos / dur) * 100)}%` : "0%";
+        $("ad-tag").textContent = ad.getSequenceLength() > 1 ? `Ad ${ad.getPositionInSequence()} of ${ad.getSequenceLength()}` : "Ad";
+        pauseBtn.textContent = ad.isPaused() ? "Resume" : "Pause";
+        // IMA draws its own Skip button and ignores a skip asked for from outside
+        skipBtn.style.display = ad.isSkippable() && !currentScenario().ima ? "inline-block" : "none";
+        skipBtn.disabled = !ad.canSkipNow();
+        // Shaka names the ads of an asset list "<break id>_shaka_asset_<n>", and
+        // skipping one of them skips the rest of the list too
+        const skipLabel = /_shaka_asset_\d+$/.test(ad.getAdId()) ? "Skip break" : "Skip ad";
+        skipBtn.title = skipLabel === "Skip break" ? "Shaka skips every ad of this asset list, not only this one" : "";
+        skipBtn.textContent = ad.canSkipNow() ? skipLabel : `${skipLabel} in ${Math.max(0, Math.ceil(ad.getTimeUntilSkippable()))}`;
+      };
+      const enterAdUi = () => { inBreak = true; stage.classList.add("in-ad"); overlay.classList.add("on"); showSeek(false); clearInterval(adTicker); adTicker = setInterval(tickAd, 250); tickAd(); };
+      const leaveAdUi = () => { inBreak = false; stage.classList.remove("in-ad"); overlay.classList.remove("on"); skipBtn.style.display = "none"; showSeek(!!player); clearInterval(adTicker); adTicker = null; };
+
+      const SHAKA_AD_EVENTS = [
+        "ads-loaded", "ad-cue-points-changed", "ad-content-pause-requested", "ad-break-started", "ad-impression", "ad-started", "ad-playing",
+        "ad-first-quartile", "ad-midpoint", "ad-third-quartile", "ad-complete", "ad-skipped", "ad-paused", "ad-resumed", "ad-clicked",
+        "ad-error", "ad-stopped", "ad-content-resume-requested", "ad-break-ended", "all-ads-completed",
+      ];
+      function listenToAds(adManager) {
+        SHAKA_AD_EVENTS.forEach((name) => adManager.addEventListener(name, (event) => {
+          const ad = event.ad || currentAd();
+          const bits = ad ? [`ad ${ad.getPositionInSequence()}/${ad.getSequenceLength()}`, `id=${ad.getAdId()}`, `offset=${ad.getTimeOffset()}`, `own element=${ad.isUsingAnotherMediaElement()}`] : [];
+          if (event.originalEvent?.type) bits.push(`from ${event.originalEvent.type}`);
+          if (event.originalEvent?.code) bits.push(`code ${event.originalEvent.code}`);
+          log("shaka", name, bits.join("  "));
+        }));
+        adManager.addEventListener("ad-started", (event) => {
+          const ad = event.ad || currentAd();
+          // Shaka names the ads of an asset list "<break id>_shaka_asset_<n>"
+          if (ad) playedBreaks.add(String(ad.getAdId()).split("_shaka_asset_")[0]).add("offset-" + Math.round(ad.getTimeOffset()));
+          enterAdUi();
+        });
+        // Raised between the ads of a pod too: the overlay comes down only if no ad follows at once
+        adManager.addEventListener("ad-stopped", () => setTimeout(() => { if (!currentAd()) leaveAdUi(); }, 0));
+        adManager.addEventListener("ad-cue-points-changed", (event) => { imaCues = event.cuepoints || []; });
+      }
+
+      async function teardown() {
+        const old = player;
+        player = null;
+        leaveAdUi();
+        imaCues = []; playedBreaks.clear();
+        if (old) {
+          try { old.fp?.destroy?.(); } catch (_) {}
+          await old.destroy().catch(() => {});
+        }
+        adContainer.replaceChildren();
+        const fresh = video.cloneNode(false); video.replaceWith(fresh); video = fresh;
+        ["loadstart", "play", "playing", "pause", "waiting", "seeking", "seeked", "ended"].forEach((n) => video.addEventListener(n, () => log("el", "<video> " + n, `t=${video.currentTime.toFixed(2)}`)));
+      }
+
+      // Seek bar: content time, with a mark for every midroll not played yet
+      const cbar = $("cbar"), cbarFill = $("cbar-fill"), cbarPos = $("cbar-pos"), pcPlay = $("pc-play"), pcMute = $("pc-mute");
+      let cbarDrag = null;
+      const contentDuration = () => lastContentDuration || (Number.isFinite(video.duration) && !inBreak ? video.duration : 0);
+      function marksLeft() {
+        if (currentScenario().ima) {
+          return imaCues.filter((c) => c.start > 0 && c.start < contentDuration() - 1 && !playedBreaks.has("offset-" + Math.round(c.start)))
+            .map((c) => ({ id: "IMA break", start: c.start }));
+        }
+        return breaks.filter((b) => b.position === "mid" && !playedBreaks.has(b.id)).map((b) => ({ id: b.id, start: b.time }));
+      }
+      function renderSeekBar() {
+        stage.classList.toggle("no-player", !player);
+        stage.classList.toggle("paused", video.paused);
+        if (inBreak) return;
+        const dur = contentDuration();
+        const pos = cbarDrag !== null ? cbarDrag * dur : video.currentTime;
+        cbarFill.style.width = dur > 0 ? `${Math.min(100, (pos / dur) * 100)}%` : "0%";
+        cbarPos.textContent = `${fmt(pos)} / ${fmt(dur)}`;
+        const playing = !video.paused;
+        if (pcPlay.dataset.state !== String(playing)) {
+          pcPlay.dataset.state = String(playing);
+          pcPlay.innerHTML = playing ? '<svg viewBox="0 0 24 24"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+        }
+        pcMute.style.opacity = video.muted ? ".5" : "1";
+        const marks = marksLeft(), key = dur + "|" + marks.map((m) => m.id + m.start).join(",");
+        if (cbar.dataset.marks !== key) {
+          cbar.dataset.marks = key;
+          cbar.querySelectorAll(".cbar-mark").forEach((m) => m.remove());
+          if (dur > 0) marks.forEach((mark) => { const m = document.createElement("div"); m.className = "cbar-mark"; m.style.left = `${(mark.start / dur) * 100}%`; m.title = `${mark.id} at ${fmt(mark.start)}`; cbar.appendChild(m); });
+        }
+      }
+      setInterval(renderSeekBar, 250);
+      const togglePlay = () => { if (!player || inBreak) return; video.paused ? video.play() : video.pause(); };
+      pcPlay.onclick = togglePlay;
+      pcMute.onclick = () => { video.muted = !video.muted; };
+      $("pc-fs").onclick = () => { document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen?.(); };
+      // A click on the picture plays or pauses, as on most players
+      stage.addEventListener("click", (e) => { if (e.target === video) togglePlay(); });
+      // Touch has no hover: a tap shows the controls for three seconds
+      let touchTimer = null;
+      stage.addEventListener("touchstart", () => { stage.classList.add("touched"); clearTimeout(touchTimer); touchTimer = setTimeout(() => stage.classList.remove("touched"), 3000); }, { passive: true });
+      const fracAt = (e) => { const r = cbar.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); };
+      cbar.addEventListener("pointerdown", (e) => { if (inBreak || !player) return; cbar.setPointerCapture(e.pointerId); cbarDrag = fracAt(e); renderSeekBar(); });
+      cbar.addEventListener("pointermove", (e) => { if (cbarDrag === null) return; cbarDrag = fracAt(e); renderSeekBar(); });
+      // One seek, on release: dragging this bar never seeks along the way
+      cbar.addEventListener("pointerup", (e) => {
+        if (cbarDrag === null) return;
+        const t = fracAt(e) * contentDuration(); cbarDrag = null;
+        if (!inBreak && contentDuration() > 0) { video.currentTime = Math.min(t, contentDuration() - 0.5); log("page", "seek bar", `to ${fmt(t)}`); }
+      });
+      cbar.addEventListener("pointercancel", () => { cbarDrag = null; });
+
+      async function start() {
+        const mine = ++loadId, scenario = currentScenario();
+        await teardown();
+        if (mine !== loadId) return;
+        lastContentDuration = 0; injected = false; seenRows.clear();
+        const sel = $("content").value;
+        const src = sel === "custom" ? $("content-url").value.trim() : CONTENT[sel];
+        if (!src) { log("page", "no content URL"); return; }
+        log("page", "loading", src);
+        stage.classList.toggle("ima", !!scenario.ima);
+
+        shaka.polyfill.installAll();
+        const p = new shaka.Player();
+        p.configure("ads.supportsMultipleMediaElements", !$("same-element").checked);
+        // Shaka's default joins an ad part-way after a seek into its break; ticked, it plays from its start
+        p.configure("ads.allowStartInMiddleOfInterstitial", !$("from-start").checked);
+        p.addEventListener("error", (e) => log("page", "Shaka error", String(e.detail?.code)));
+        await p.attach(video);
+        if (mine !== loadId) { p.destroy(); return; }
+        player = p;
+        injectBreaks(p, src);
+
+        loadShakaPlayer(p, {
+          debug: true, configDomain: CONFIG_DOMAIN,
+          data: { workspace_id: WORKSPACE_ID, player_name: "Shaka Player (QA ad page)", player_init_time: loadShakaPlayer.utilityMethods.now(), video_title: "Ad Events", video_id: "ad-events" },
+        }, shaka);
+
+        const adManager = p.getAdManager();
+        adManager.setContainers(adContainer, null);
+        listenToAds(adManager);
+        showSeek(true);
+        try {
+          await p.load(src);
+        } catch (error) {
+          if (mine === loadId) log("page", "content failed to load", String(error?.code ?? error));
+          return;
+        }
+        if (mine !== loadId) return;
+        if (scenario.ima) {
+          const request = new google.ima.AdsRequest();
+          if (scenario.ima === "empty") request.adsResponse = EMPTY_VAST; else request.adTagUrl = TAGS[scenario.ima]();
+          adManager.requestClientSideAds(request);
+          log("page", "IMA ads requested", scenario.ima);
+        } else if (scenario.vast) {
+          adManager.addAdUrlInterstitial(TAGS[scenario.vast]());
+        }
+        // An ad that starts at once pauses the content, which also rejects this; only NotAllowedError is a blocked autoplay
+        video.play().catch((error) => { if (error?.name === "NotAllowedError") log("page", "press play on the video", "the browser blocked autoplay"); });
+      }
+
+      $("btn-load").onclick = start;
+      $("btn-destroy").onclick = async () => { loadId++; await teardown(); log("page", "view ended"); };
+      // Shaka raises ad-skipped itself, and the SDK sends adskipped from it. Shaka skips the whole asset list.
+      skipBtn.onclick = () => { const ad = currentAd(); if (ad?.canSkipNow()) ad.skip(); };
+      pauseBtn.onclick = () => { const ad = currentAd(); if (!ad) return; ad.isPaused() ? ad.play() : ad.pause(); tickAd(); };
+      // Content seeks only; the buttons are hidden while an ad is on screen
+      $("back10").onclick = () => { if (!inBreak) video.currentTime = Math.max(0, video.currentTime - 10); };
+      $("fwd10").onclick = () => { if (!inBreak) video.currentTime = Math.min(video.duration || Infinity, video.currentTime + 10); };
+
+      // Deep links: ?scenario=mid&content=apple&autoplay=1 (&same=1 plays ads in the content element)
+      const q = new URLSearchParams(location.search);
+      if (q.get("content") && CONTENT[q.get("content")]) $("content").value = q.get("content");
+      scenarioEl.value = SCENARIOS.some((s) => s.key === q.get("scenario")) ? q.get("scenario") : "pre";
+      showScenario(scenarioEl.value);
+      // ?ad=fastpix swaps every creative in the scenario for that one (useful where the Apple
+      // creatives do not decode); ?limit=8 adds a playout limit so a long creative ends quickly.
+      if (q.get("ad") && creative(q.get("ad"))) breaks.forEach((b) => { b.ads = b.ads.map(() => ({ key: q.get("ad") })); });
+      if (Number(q.get("limit")) > 0) breaks.forEach((b) => { b.playoutLimit = q.get("limit"); });
+      if (q.get("ad") || q.get("limit")) renderBreaks();
+      $("same-element").checked = q.get("same") === "1";
+      // ?middle=1 keeps Shaka's default: an ad joined part-way after a seek into its break
+      $("from-start").checked = q.get("middle") !== "1";
+      if (q.get("autoplay") === "1") { video.muted = true; start(); }
+    </script>
+  </body>
+</html>

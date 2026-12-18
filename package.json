@@ -13,6 +13,7 @@
   },
   "scripts": {
     "format": "prettier --write \"src/**/*.ts\"",
+    "test": "node --test test/*.test.mjs",
     "build:esm": "esbuild src/index.ts --bundle --outfile=dist/index.mjs --format=esm --minify",
     "build:cjs": "esbuild src/index.ts --bundle --outfile=dist/index.cjs --format=cjs --minify",
     "build:js": "esbuild src/index.ts --bundle --outfile=dist/index.js --format=iife --minify",
@@ -43,6 +44,6 @@
     "typescript": "^5.5.3"
   },
   "dependencies": {
-    "@fastpix/video-data-core": "^1.1.0"
+    "@fastpix/video-data-core": "^1.1.1"
   }
 }

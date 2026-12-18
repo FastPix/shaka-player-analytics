@@ -1,8 +1,10 @@
 import fastpixMetrix from "@fastpix/video-data-core";
 
 import { attachAdTracking } from "./AdTracking/index";
+import { version as SDK_VERSION } from "../package.json";
 
 import type {
+  AdTrackingHandle,
   CoreInterface,
   EventsInterface,
   VariantTrack,
@@ -76,6 +78,7 @@ function createEventCallback(
   player: VideoPlayer,
   instance: CoreInterface,
   eventName: string,
+  holdEvent: (eventName: string) => boolean,
 ): EventListener {
   return () => {
     const mediaElement = player.getMediaElement();
@@ -90,6 +93,10 @@ function createEventCallback(
         mediaElement.currentTime,
       );
     }
+
+    if (holdEvent(eventName)) {
+      return;
+    }
     player.fp.dispatch(eventName, view);
   };
 }
@@ -98,6 +105,7 @@ function createEventCallback(
 function attachMediaElementEvents(
   player: VideoPlayer,
   instance: CoreInterface,
+  holdEvent: (eventName: string) => boolean = () => false,
 ): Record<string, EventListener> {
   const videoContainer = player.getMediaElement();
   const callbacks: Record<string, EventListener> = {};
@@ -110,7 +118,12 @@ function attachMediaElementEvents(
   }
 
   coreEvents.forEach((eventName) => {
-    const callback = createEventCallback(player, instance, eventName);
+    const callback = createEventCallback(
+      player,
+      instance,
+      eventName,
+      holdEvent,
+    );
     videoContainer.addEventListener(eventName, callback, false);
     callbacks[eventName] = callback;
   });
@@ -161,10 +174,11 @@ function readProgramDateTime(player: VideoPlayer): number | undefined {
   return programDate;
 }
 
-// Update the video attributes and dispatch an event if they change.
+// Update the video attributes and report them if they change.
 function updateVideoAttributes(
   player: VideoPlayer,
   previousAttributes: Record<string, any>,
+  report: (attributes: Record<string, any>) => void,
 ): Record<string, any> {
   // Shaka pairs video with audio in a single variant track, so every field
   // below is read off the same object and one beacon can never describe two
@@ -197,7 +211,7 @@ function updateVideoAttributes(
     return previousAttributes;
   }
 
-  player.fp.dispatch("variantChanged", currentAttributes);
+  report(currentAttributes);
   return currentAttributes;
 }
 
@@ -352,11 +366,34 @@ function loadShakaPlayer(
     );
   }
 
-  // Fetch the current playhead time of the video player.
-  function fetchPlayheadTime(player: VideoPlayer): number {
-    if (!player) return 0;
+  // Set once ad tracking is attached, below. The hooks read it lazily: the
+  // core first calls them after configure(), which comes after the attach.
+  let adTracking: AdTrackingHandle | undefined;
+
+  // The content element's own clock, in ms.
+  function elementTimeMs(player: VideoPlayer): number {
     const mediaElement = player.getMediaElement();
     return mediaElement ? Math.floor(mediaElement.currentTime * 1000) : 0;
+  }
+
+  // Fetch the current playhead time of the video player: the content
+  // timeline, which must not move during an ad (spec 2.2). Outside a break,
+  // and with no ad manager, this is the element's own time as before.
+  function fetchPlayheadTime(player: VideoPlayer): number {
+    if (!player) return 0;
+    const contentTime = adTracking?.contentPlayhead();
+    return typeof contentTime === "number"
+      ? Math.floor(contentTime * 1000)
+      : elementTimeMs(player);
+  }
+
+  // What the viewer sees moving, ad or content, for the stall detector.
+  function fetchMediaTime(player: VideoPlayer): number {
+    if (!player) return 0;
+    const mediaTime = adTracking?.mediaTime();
+    return typeof mediaTime === "number"
+      ? Math.floor(mediaTime * 1000)
+      : elementTimeMs(player);
   }
 
   // Fetch the state of the video player.
@@ -383,7 +420,8 @@ function loadShakaPlayer(
       ?.find((variant: any) => variant.active)?.language;
 
     return {
-      player_is_paused: fetchParam("paused"),
+      // The element the viewer is watching: an ad's own while one plays there.
+      player_is_paused: adTracking?.adPaused() ?? fetchParam("paused"),
       player_width: fetchParam("offsetWidth"),
       player_height: fetchParam("offsetHeight"),
       video_source_height: height,
@@ -446,12 +484,14 @@ function loadShakaPlayer(
   options = { ...errorTracking, ...options };
   options.fetchStateData = () => fetchStateData(player);
   options.fetchPlayheadTime = () => fetchPlayheadTime(player);
+  options.fetchMediaTime = () => fetchMediaTime(player);
+  options.fetchAdBreakOpen = () => adTracking?.isBreakOpen();
   options.data = {
     ...options.data,
     player_software_name: "Shaka Player",
     player_software_version: player?.constructor?.version,
     player_fastpix_sdk_name: "fastpix-shakaplayer-monitoring",
-    player_fastpix_sdk_version: "1.0.3",
+    player_fastpix_sdk_version: SDK_VERSION,
   };
 
   let isVideoLoaded = false;
@@ -467,21 +507,67 @@ function loadShakaPlayer(
     video_source_rendition_name: undefined,
   };
 
+  // Registered after the SDK's own element listeners, so the play row and
+  // viewBegin are out before any held preroll events follow (spec 4.9).
+  const contentPlayed = () => {
+    viewHasBegun = true;
+    if (variantBeforePlay) {
+      player.fp.dispatch("variantChanged", variantBeforePlay);
+      variantBeforePlay = undefined;
+    }
+    adTracking?.contentPlayed();
+  };
+  let contentPlayElement: HTMLMediaElement | undefined;
+
+  // Shaka picks its first rendition while loading, before the viewer has
+  // played, and viewBegin must be the view's first row. Until then the
+  // rendition goes out under a name the core has no handler for, which puts
+  // its fields on viewBegin and play without a row; the variantChanged row
+  // follows the play.
+  const elementAtStart = player.getMediaElement();
+  let viewHasBegun =
+    elementAtStart?.paused === false ||
+    (elementAtStart?.played?.length ?? 0) > 0;
+  let variantBeforePlay: Record<string, any> | undefined;
+
+  const reportVariant = (attributes: Record<string, any>) => {
+    if (viewHasBegun) {
+      player.fp.dispatch("variantChanged", attributes);
+      return;
+    }
+    variantBeforePlay = attributes;
+    player.fp.dispatch("variantResolved", attributes);
+  };
+
   const memory: Record<string, EventListener> = {
     onstatechange: (data: any) => {
       if (!isVideoLoaded && player.getMediaElement()) {
         isVideoLoaded = true;
-        attachMediaElementEvents(player, fastpixMetrix);
+        attachMediaElementEvents(
+          player,
+          fastpixMetrix,
+          (eventName) => adTracking?.holdContentEvent(eventName) ?? false,
+        );
+        contentPlayElement = player.getMediaElement() ?? undefined;
+        contentPlayElement?.addEventListener("play", contentPlayed);
       }
       if (data.state === "load") {
         player.fp.dispatch("playerReady");
       }
     },
     adaptation: () => {
-      defVariantEvents = updateVideoAttributes(player, defVariantEvents);
+      defVariantEvents = updateVideoAttributes(
+        player,
+        defVariantEvents,
+        reportVariant,
+      );
     },
     variantchanged: () => {
-      defVariantEvents = updateVideoAttributes(player, defVariantEvents);
+      defVariantEvents = updateVideoAttributes(
+        player,
+        defVariantEvents,
+        reportVariant,
+      );
     },
     error: (event: Event) =>
       handleAutomaticErrorTracking(player, event, options, shaka),
@@ -499,7 +585,7 @@ function loadShakaPlayer(
 
   // Returns a no-op unless the integrator started one of Shaka's ad managers,
   // so a player with no ads pays nothing for this.
-  const detachAdTracking = attachAdTracking(player, fastpixMetrix);
+  adTracking = attachAdTracking(player, fastpixMetrix, shaka);
 
   player.fp.destroy = () => {
     Object?.entries(memory).forEach(([eventName, listener]) => {
@@ -515,7 +601,10 @@ function loadShakaPlayer(
       }
     });
 
-    detachAdTracking();
+    contentPlayElement?.removeEventListener("play", contentPlayed);
+    contentPlayElement = undefined;
+    adTracking?.detach();
+    adTracking = undefined;
 
     viewability?.disconnect();
     viewability = null;
